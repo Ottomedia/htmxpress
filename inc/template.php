@@ -81,13 +81,34 @@ function is_nonced() : bool {
 /**
  * Get the template name. Defaults to 'root' if no query var is set.
  *
+ * Supports sub-directory paths (e.g. 'lists/list-acquisti').
+ * Each path segment is sanitized individually to preserve '/' separators
+ * while still rejecting dangerous characters.
+ *
+ * Returns an empty string (→ 404) if any segment is invalid.
+ *
  * @return string
  */
 function get_template_name() : string {
 	$template_name = 'root';
-	$query_var = get_query_var( HTMX_ENDPOINT );
+	$query_var     = get_query_var( HTMX_ENDPOINT );
+
 	if ( ! empty( $query_var ) ) {
-		$template_name = sanitize_file_name( $query_var );
+		$segments = explode( '/', $query_var );
+		$clean    = [];
+
+		foreach ( $segments as $segment ) {
+			$segment = sanitize_file_name( $segment );
+
+			// Reject empty segments and explicit traversal components.
+			if ( '' === $segment || '.' === $segment || '..' === $segment ) {
+				return ''; // load_htmx_template() will return false → 404.
+			}
+
+			$clean[] = $segment;
+		}
+
+		$template_name = implode( '/', $clean );
 	}
 
 	return $template_name;
@@ -105,7 +126,7 @@ function load_htmx_template( string $template_name ) : bool {
 	// Allow adding to the template paths.
 	// phpcs:ignore WordPress.NamingConventions.ValidHookName.UseUnderscores -- Established filter.
 	$paths = apply_filters( 'htmx.template_paths', [] );
-
+	
 	if ( empty( $paths ) ) {
 		// Demo template registration
 		$paths[] = dirname( __FILE__, 2 ) . "/templates/";
@@ -114,15 +135,27 @@ function load_htmx_template( string $template_name ) : bool {
 		$path = trailingslashit( $path );
 	} );
 
-	// walk through the paths to find the first matching template.
+	// Walk through the paths to find the first matching template.
 	$template_loaded = false;
-	foreach ( $paths as $path ) {
-		$path .= $template_name . ".php";
-		if ( file_exists( $path ) ) {
-			$template_loaded = true;
-			load_template( $path );
-			break;
+	foreach ( $paths as $base_path ) {
+		$full_path      = $base_path . $template_name . '.php';
+		$real_full_path = realpath( $full_path );
+		$real_base_path = realpath( $base_path );
+
+		// File must exist and resolve to a real path.
+		if ( false === $real_full_path || false === $real_base_path ) {
+			continue;
 		}
+
+		// Defense-in-depth: ensure the resolved path stays within the
+		// allowed base directory (guards against symlink tricks).
+		if ( strpos( $real_full_path, $real_base_path ) !== 0 ) {
+			continue;
+		}
+
+		$template_loaded = true;
+		load_template( $real_full_path );
+		break;
 	}
 
 	return $template_loaded;
